@@ -1,0 +1,26 @@
+COMENZI FLASH — BLUEPAD+KBD (build 12 dec 2026, versiunea 2; LED-urile noi netestate inca pe hardware)
+
+0. Afla portul (dupa conectarea ESP32 prin USB):
+   ls /dev/cu.usb*
+   (exemplu: /dev/cu.usbserial-0001 — foloseste portul tau in comenzile de mai jos)
+
+1. INCARCARE SIMPLA — imaginea FULL (RECOMANDAT):
+   cd "/Users/nicolaemuntean/Documents/proiecte_soft/BLUEPAD+KBD/12 DEC"
+   esptool.py --chip esp32 --port /dev/cu.usbserial-XXXX write_flash 0x0 BLUEPAD-KBD-FULL-12dec.bin
+
+2. INCARCARE DETALIATA — cele 3 componente separate (rezultat identic):
+   esptool.py --chip esp32 --port /dev/cu.usbserial-XXXX write_flash 0x1000 BLUEPAD-KBD-bootloader-12dec.bin 0x8000 BLUEPAD-KBD-partitions-12dec.bin 0x10000 BLUEPAD-KBD-firmware-12dec.bin
+
+3. Verificare dupa flash:
+   esptool.py --port /dev/cu.usbserial-XXXX flash_id        (trebuie 4MB flash)
+   apoi test LED-uri (v2):
+   - GPIO 2 (D2)  = LED "orice": se aprinde la conectarea oricarui dispozitiv BT (gamepad / tastatura / mouse)
+   - GPIO 4       = LED gamepad: se aprinde cand un gamepad (ex. PS4) este conectat
+   - GPIO 13      = LED tastatura: se aprinde cand o tastatura BT este conectata
+   (ex: doar gamepad -> GPIO 2 + GPIO 4 aprinse; doar tastatura -> GPIO 2 + GPIO 13; ambele -> toate 3)
+   la test: 25/26/27/33 = gamepad Dendy; 16/17 = tastatura PS/2 (GP0/GP1 Murmulator); 18/19 = mouse PS/2
+
+NOTE:
+- daca esptool.py nu e in PATH: python3 ~/.platformio/packages/tool-esptoolpy/esptool.py <restul comenzii>
+- daca nu se conecteaza: tine apasat butonul BOOT in timp ce comanda porneste
+- dupa flash, placa se reporneste singura (hard reset esptool)

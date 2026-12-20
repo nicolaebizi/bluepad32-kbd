@@ -1,0 +1,7 @@
+.pio/
+.vscode/
+.DS_Store
+
+# imaginile FULL la radacina (vechi, intermediare) - NU intra in repo;
+# kit-ul validat e in "12 DEC"
+/*.bin

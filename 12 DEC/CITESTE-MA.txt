@@ -1,0 +1,29 @@
+Fisierele de aici sunt ULTIMA VERSIUNE (build 12 dec 2026, versiunea 2; firmware-ul
+principal este refresh de azi, LED-urile noi netestate inca pe hardware):
+
+1. BLUEPAD-KBD-firmware-12dec.bin   - firmware-ul principal BLUEPAD+KBD
+   (espressif32: esp32dev). Se scrie cu write_flash la offset 0x10000.
+2. BLUEPAD-KBD-bootloader-12dec.bin - bootloader ESP32. Se scrie cu write_flash
+   la offset 0x1000.
+3. BLUEPAD-KBD-partitions-12dec.bin - tabelul de partitii. Se scrie cu
+   write_flash la offset 0x8000.
+4. CONEXIUNI-ESP32-MURMULATOR2.pdf  - schema de conexiuni intre ESP32 si
+   Murmulator 2.0 (pinout, cablaj).
+
+ATENTIE: fisierele Murmulator_ESP32_FULL_FLASH*.bin din folderul parinte sunt
+VECI (2 nov 2026, din proiectul original blupad) — nu le folositi pentru
+BLUEPAD+KBD.
+
+5. BLUEPAD-KBD-FULL-12dec.bin       - imagine FULL (bootloader + partitii +
+   firmware intr-un singur fisier, de la offset 0). Generate cu
+   `esptool.py v4.5.1 merge_bin` la 12 dec 2026 (789.328 bytes).
+
+Imagine FULL pentru esptool (o singura comanda, totul la offset 0):
+   esptool.py --chip esp32 --port /dev/cu.usbserial-XXXX write_flash 0x0 BLUEPAD-KBD-FULL-12dec.bin
+   (echivalent cu cele 3 scrieri separate de la 0x1000/0x8000/0x10000).
+
+Pin summary:
+- Gamepad Dendy: GPIO 25/26/27/33
+- Tastatura PS/2 (KB): GPIO 16/17
+- Mouse PS/2: GPIO 18/19
+LED-uri: GPIO 2 = orice dispozitiv BT conectat; GPIO 4 = gamepad (PS4) conectat; GPIO 13 = tastatura conectata (build 12 dec 2026, versiunea 2)
