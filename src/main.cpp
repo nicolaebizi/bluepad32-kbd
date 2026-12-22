@@ -682,7 +682,7 @@ void setup() {
     attachInterrupt(
         digitalPinToInterrupt(PIN_CLOCK),
         onClock,
-        FALLING
+        RISING  // RISING: DATA updates right after the CLK rising edge — pico-speccy samples ~8 us after the rise (6 us CLK high + 1-2 us after the fall), giving the 2-5 us ESP32 ISR latency enough margin; CLONE-ROMANESTI samples ~22 us after the falling edge — still compatible
     );
 
     // PS/2 device emulation: tastatura + mouse
