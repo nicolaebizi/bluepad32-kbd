@@ -3,6 +3,17 @@
 #include <Bluepad32.h>
 #include "driver/gpio.h"
 
+// =====================================================================
+// UART BRIDGE (build 25 dec 2026)
+// USE_UART_BRIDGE = 1: ESP32 = punte USB<->UART pe GPIO 18/19.
+//   TX2 = GPIO18 -> M2 GP1 (RX-ul tablei)
+//   RX2 = GPIO19 <- M2 GP0 (TX-ul tablei, consola debug pico-speccy)
+//   Baud: 115200 8N1. Fallback-ul PS/2 mouse (proprietarul 18/19) este
+//   dezactivat in acest build; tastatura PS/2 (16/17) ramane neatinsa.
+// USE_UART_BRIDGE = 0: comportamentul vechi (mouse fallback PS/2 pe 18/19).
+// =====================================================================
+#define USE_UART_BRIDGE 1
+
 // ESP32 DevKit V1 <-> Murmulator / Pico
 static constexpr int PIN_LATCH = 25;
 static constexpr int PIN_CLOCK = 26;
@@ -91,6 +102,21 @@ static int32_t msSumX = 0;      // sumare delta X (spatiu Bluepad32: + = dreapta
 static int32_t msSumY = 0;      // sumare delta Y (spatiu Bluepad32: + = jos)
 static uint16_t msLastButtons = 0;
 static uint32_t msLastTick = 0;
+
+// Fallback mouse: cand NU exista mouse BT conectat, stick-ul stang al
+// primului gamepad alimenteaza ACELASI acumulator (msSumX/msSumY) si
+// aceeasi transmisie PS/2. Mouse-ul real are prioritate (fara mixing).
+// axisX()/axisY() din Bluepad32: [-511, +512], +X = dreapta, +Y = JOS
+// (aceeasi conventie ca deltaY-ul mouse-ului; negarea PS/2 o face
+// ps2MouseBuildPacket prin py = -msSumY).
+static ControllerPtr msFbCtl = nullptr;  // gamepad-ul folosit ca fallback
+static bool msFbPrev = false;            // starea precedenta (mesaj o singura data)
+
+// Divizor stick -> count-uri PS/2, aplicat la tick-ul de 50 Hz al pachetului:
+// 512 / 20 ≈ 25 count-uri per tick de 20 ms (~1250 counts/s la deviere
+// completa) -> senzatie de mouse real, fara overflow (campul PS/2 e +/-127).
+static constexpr int MS_FALLBACK_DIV = 20;
+static constexpr int MS_FALLBACK_DEADZONE = 48;  // ~9% din cursa stick-ului
 
 static inline int32_t clampi32(int32_t v, int32_t lo, int32_t hi) {
     if (v < lo) return lo;
@@ -465,11 +491,40 @@ static void ps2MouseAccum(ControllerPtr ms) {
     msSumY = clampi32(msSumY + ms->deltaY(), -2048, 2048);
 }
 
-static void ps2MouseBuildPacket(void) {
-    if (!ps2Ms.enabled || msCtl == nullptr || !msCtl->isConnected()) return;
+// ---------------------------------------------------------------------
+// Fallback: stick-ul stang al gamepad-ului -> count-uri mouse.
+// Apelat la tick-ul de 50 Hz (acelasi tick la care se construieste
+// pachetul), ca sa nu depindem de jitter-ul buclei principale.
+// Semnul Y NU se inverseaza aici: axisY(+ = jos) coincide cu conventia
+// deltaY a mouse-ului; py = -msSumY din buildPacket face conversia.
+// ---------------------------------------------------------------------
+static void ps2MouseFallbackAccum(ControllerPtr gp) {
+    int32_t ax = gp->axisX();
+    int32_t ay = gp->axisY();
+    if (ax > -MS_FALLBACK_DEADZONE && ax < MS_FALLBACK_DEADZONE) ax = 0;
+    if (ay > -MS_FALLBACK_DEADZONE && ay < MS_FALLBACK_DEADZONE) ay = 0;
+    msSumX = clampi32(msSumX + ax / MS_FALLBACK_DIV, -2048, 2048);
+    msSumY = clampi32(msSumY + ay / MS_FALLBACK_DIV, -2048, 2048);
+}
 
-    const uint16_t btns = (uint16_t)(msCtl->buttons() &
-        (UNI_MOUSE_BUTTON_LEFT | UNI_MOUSE_BUTTON_RIGHT | UNI_MOUSE_BUTTON_MIDDLE));
+static void ps2MouseBuildPacket(void) {
+    if (!ps2Ms.enabled) return;
+
+    uint16_t btns;
+    if (msCtl != nullptr) {
+        // mouse real conectat: prioritate, fallback ignorat
+        if (!msCtl->isConnected()) return;
+        btns = (uint16_t)(msCtl->buttons() &
+            (UNI_MOUSE_BUTTON_LEFT | UNI_MOUSE_BUTTON_RIGHT | UNI_MOUSE_BUTTON_MIDDLE));
+    } else if (msFbCtl != nullptr) {
+        // fallback: butoanele gamepad-ului pe ACELASI biti ca la mouse real
+        if (!msFbCtl->isConnected()) return;
+        btns = (uint16_t)((msFbCtl->a() ? UNI_MOUSE_BUTTON_LEFT   : 0) |
+                          (msFbCtl->b() ? UNI_MOUSE_BUTTON_RIGHT  : 0) |
+                          (msFbCtl->x() ? UNI_MOUSE_BUTTON_MIDDLE : 0));
+    } else {
+        return;
+    }
 
     const int32_t x = msSumX;          // Bluepad32: + = dreapta (ca in PS/2)
     const int32_t py = -msSumY;        // Bluepad32: + = jos; PS/2: + = sus
@@ -504,14 +559,29 @@ static void ps2MouseBuildPacket(void) {
 // Ciclu PS/2 complet, apelat din loop()
 // ---------------------------------------------------------------------
 static void ps2Update() {
-    // gasim tastatura si mouse conectate prin Bluetooth
+    // gasim tastatura, mouse si (pentru fallback) gamepad conectate prin BT
     ControllerPtr kb = nullptr;
     msCtl = nullptr;
+    msFbCtl = nullptr;
     for (int i = 0; i < BP32_MAX_GAMEPADS; i++) {
         ControllerPtr ctl = controllers[i];
         if (!ctl || !ctl->isConnected()) continue;
         if (kb == nullptr && ctl->isKeyboard()) kb = ctl;
         else if (msCtl == nullptr && ctl->isMouse()) msCtl = ctl;
+        if (msFbCtl == nullptr && ctl->isGamepad()) msFbCtl = ctl;
+    }
+
+    // mesaj o singura data la schimbarea starii fallback-ului
+    const bool fbActive = (msCtl == nullptr && msFbCtl != nullptr);
+    if (fbActive != msFbPrev) {
+        msFbPrev = fbActive;
+        if (fbActive) {
+            Serial.println("[KICK] mouse fallback: PS4 stick -> PS/2 mouse");
+        } else if (msCtl != nullptr) {
+            Serial.println("[KICK] mouse fallback: off (real mouse connected)");
+        } else {
+            Serial.println("[KICK] mouse fallback: off");
+        }
     }
 
     // daca tastatura s-a deconectat, tastele ratacesc in starea "apasat"
@@ -523,11 +593,15 @@ static void ps2Update() {
     const uint32_t now = millis();
     if (now - msLastTick >= 20) {  // ~50 Hz
         msLastTick = now;
+        // fallback doar daca NU e mouse real conectat (mouse-ul real castiga)
+        if (msCtl == nullptr && msFbCtl != nullptr) ps2MouseFallbackAccum(msFbCtl);
         ps2MouseBuildPacket();
     }
 
     ps2Service(&ps2Kb, true);
-    ps2Service(&ps2Ms, false);
+#if !USE_UART_BRIDGE
+    ps2Service(&ps2Ms, false);  // mouse: dezactivat in build-ul UART bridge
+#endif
 }
 
 // =====================================================================
@@ -685,9 +759,19 @@ void setup() {
         RISING  // RISING: DATA updates right after the CLK rising edge — pico-speccy samples ~8 us after the rise (6 us CLK high + 1-2 us after the fall), giving the 2-5 us ESP32 ISR latency enough margin; CLONE-ROMANESTI samples ~22 us after the falling edge — still compatible
     );
 
+#if USE_UART_BRIDGE
+    // UART bridge: UART2 = consola debug a M2-ului, 115200 8N1
+    // RX2 = GPIO19 <- M2 GP0 (TX-ul tablei), TX2 = GPIO18 -> M2 GP1 (RX-ul tablei)
+    Serial2.begin(115200, SERIAL_8N1, /*rx*/ 19, /*tx*/ 18);
+
+    // PS/2: doar tastatura (16/17). Mouse-ul PS/2 este dezactivat:
+    // pinii 18/19 apartin acum UART2, deci NU initializam ps2Ms.
+    ps2Init(&ps2Kb, PIN_KB_CLK, PIN_KB_DATA, true);  // tastatura: scanning activ implicit
+#else
     // PS/2 device emulation: tastatura + mouse
     ps2Init(&ps2Kb, PIN_KB_CLK, PIN_KB_DATA, true);   // tastatura: scanning activ implicit
     ps2Init(&ps2Ms, PIN_MS_CLK, PIN_MS_DATA, false);  // mouse: asteapta 0xF4
+#endif
 
     // Bluepad32: API cu doua argumente
     BP32.setup(
@@ -700,6 +784,37 @@ void setup() {
 }
 
 void loop() {
+#if USE_UART_BRIDGE
+    // ---- UART bridge: punte bidirectionala, non-blocking ----
+    // M2 -> Mac: debug-ul pico-speccy (GP0 -> GPIO19) iese pe USB (CH340)
+    while (Serial2.available()) {
+        Serial.write((uint8_t)Serial2.read());
+    }
+    // Mac -> M2: byte-ii de la consola Mac merg spre GP1 (GPIO18).
+    // Comanda 'f' (forget BT pairings) ramane functionala, ca inainte;
+    // restul byte-ilor NU sunt consumati, ci forward-ati spre M2.
+    // [KICK]/[BT] scriu DOAR pe Serial (TX catre Mac) si nu intra
+    // niciodata pe Serial2, deci nu ajung la M2.
+    while (Serial.available()) {
+        int c = Serial.read();
+        if (c == 'f' || c == 'F') {
+            BP32.forgetBluetoothKeys();
+            Serial.println("[KICK] BT pairings forgotten — re-pair all devices");
+        } else if (c >= 0) {
+            Serial2.write((uint8_t)c);
+        }
+    }
+#else
+    // serial commands: 'f' = forget all BT pairings (frees the 4 controller slots)
+    if (Serial.available()) {
+        int c = Serial.read();
+        if (c == 'f' || c == 'F') {
+            BP32.forgetBluetoothKeys();
+            Serial.println("[KICK] BT pairings forgotten — re-pair all devices");
+        }
+    }
+#endif
+
     BP32.update();
     updateNESState();
 
